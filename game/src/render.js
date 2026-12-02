@@ -72,9 +72,14 @@ export function drawCrop(ctx, crop, g, x, y, w, h, t, iconScale = 1) {
   const ground = y + h - 12;
   const stage = stageOf(g);
   const sway = Math.sin(t * 1.6 + cx * 0.02) * 1.5;
+  // A soft shadow grounds the plant on the soil.
+  ctx.fillStyle = 'rgba(30,18,6,0.3)';
+  ctx.beginPath();
+  ctx.ellipse(cx, ground + 2, (14 + 16 * g) * iconScale, 5 * iconScale, 0, 0, TAU);
+  ctx.fill();
   ctx.save();
   ctx.translate(cx + sway, ground);
-  const s = (0.5 + 0.5 * g) * iconScale;
+  const s = (0.55 + 0.55 * g) * iconScale;
   ctx.scale(s, s);
   if (stage === 0) {
     // A sprout: two small leaves over the soil.
@@ -194,6 +199,69 @@ export function drawCrop(ctx, crop, g, x, y, w, h, t, iconScale = 1) {
   ctx.restore();
 }
 
+/** A four-point sparkle star, for ripe crops and fresh harvests. */
+function sparkleStar(ctx, x, y, r, alpha) {
+  ctx.fillStyle = `rgba(255, 244, 170, ${alpha})`;
+  ctx.beginPath();
+  ctx.moveTo(x, y - r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.quadraticCurveTo(x, y, x, y + r);
+  ctx.quadraticCurveTo(x, y, x - r, y);
+  ctx.quadraticCurveTo(x, y, x, y - r);
+  ctx.fill();
+}
+
+/**
+ * The garden's trim: a picket fence along the top of the beds and a
+ * flower border in the grass strip below them, so the field reads as a
+ * tended garden and not a bare grid. Positions are fixed arithmetic —
+ * the same frame every render, no randomness.
+ */
+function drawGardenTrim(ctx, garden, t) {
+  const left = GRID.x - 6;
+  const right = GRID.x + GRID.cols * (GRID.plotW + GRID.gapX) - GRID.gapX + 6;
+  // Picket fence: two rails and a row of slats just above the first bed row.
+  ctx.fillStyle = '#a9743f';
+  ctx.fillRect(left, GRID.y - 16, right - left, 4);
+  ctx.fillRect(left, GRID.y - 7, right - left, 4);
+  ctx.fillStyle = '#bd8750';
+  for (let x = left + 2; x < right - 6; x += 18) {
+    ctx.beginPath();
+    ctx.moveTo(x, GRID.y - 2);
+    ctx.lineTo(x, GRID.y - 20);
+    ctx.lineTo(x + 4, GRID.y - 24);
+    ctx.lineTo(x + 8, GRID.y - 20);
+    ctx.lineTo(x + 8, GRID.y - 2);
+    ctx.closePath();
+    ctx.fill();
+  }
+  // Flower border in the strip between the beds and the inventory bar.
+  const stripTop = GRID.y + GRID.rows * (GRID.plotH + GRID.gapY) + 2;
+  const petals = ['#ff8fb5', '#ffd94d', '#ffffff', '#c39bff'];
+  for (let i = 0; i < 46; i += 1) {
+    const fx = left + 12 + ((i * 89) % (right - left - 24));
+    const fy = stripTop + 8 + ((i * 37) % 34);
+    const sway = Math.sin(t * 2 + i) * 1.2;
+    ctx.strokeStyle = '#3f8f2f';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(fx, fy + 8);
+    ctx.lineTo(fx + sway, fy);
+    ctx.stroke();
+    ctx.fillStyle = petals[i % petals.length];
+    for (let p = 0; p < 5; p += 1) {
+      const a = (p / 5) * TAU;
+      ctx.beginPath();
+      ctx.arc(fx + sway + Math.cos(a) * 3.4, fy + Math.sin(a) * 3.4, 2.6, 0, TAU);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#f2a541';
+    ctx.beginPath();
+    ctx.arc(fx + sway, fy, 2, 0, TAU);
+    ctx.fill();
+  }
+}
+
 /** One plot of soil with its crop, weeds, aphids, water state and fertilizer. */
 function drawPlot(ctx, plot, garden, t) {
   const x = GRID.x + plot.col * (GRID.plotW + GRID.gapX);
@@ -210,6 +278,13 @@ function drawPlot(ctx, plot, garden, t) {
   ctx.strokeStyle = 'rgba(0,0,0,0.18)';
   for (let i = 1; i < 4; i += 1) {
     ctx.beginPath(); ctx.moveTo(x + 8, y + (h / 4) * i); ctx.lineTo(x + w - 8, y + (h / 4) * i); ctx.stroke();
+  }
+  if (plot.moisture > 0.7) {
+    // Freshly watered soil glistens.
+    ctx.fillStyle = 'rgba(190,225,255,0.5)';
+    for (const [dx, dy] of [[26, 30], [64, 18], [108, 36], [44, 108], [122, 96]]) {
+      ctx.beginPath(); ctx.arc(x + dx, y + dy, 2.2, 0, TAU); ctx.fill();
+    }
   }
   if (dry) {
     ctx.strokeStyle = 'rgba(60,30,10,0.5)';
@@ -234,6 +309,8 @@ function drawPlot(ctx, plot, garden, t) {
       ctx.fill();
       ctx.stroke();
       text(ctx, 'READY', x + w / 2, y + 14, 13, '#ffe9a8', 'center', '800');
+      sparkleStar(ctx, x + 22, y + 34, 7 + 2 * pulse, 0.55 + 0.45 * pulse);
+      sparkleStar(ctx, x + w - 24, y + h - 40, 5 + 2 * pulse, 0.55 + 0.45 * pulse);
     } else {
       // Growth bar.
       ctx.fillStyle = 'rgba(0,0,0,0.35)';
@@ -343,6 +420,11 @@ function drawHud(ctx, garden) {
   }
   text(ctx, `🪙 ${garden.coins}`, 1050, 27, 18, PALETTE.gold, 'left', '800');
   text(ctx, `🌾 ${garden.harvested}`, 1170, 27, 15, PALETTE.text, 'left', '600');
+  // A slim sun-track along the bar's foot: how much of the day is left.
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  ctx.fillRect(0, 52, FIELD.width, 4);
+  ctx.fillStyle = PALETTE.gold;
+  ctx.fillRect(0, 52, FIELD.width * Math.min(1, garden.dayTime / DAY_SECONDS), 4);
 }
 
 /** The right rail: market orders, the 3-day forecast, and the compost bin. */
@@ -579,6 +661,7 @@ export function draw(ctx, garden, t, mouse) {
     return;
   }
   drawSky(ctx, garden, t);
+  drawGardenTrim(ctx, garden, t);
   for (const plot of garden.plots) drawPlot(ctx, plot, garden, t);
   drawHud(ctx, garden);
   drawRail(ctx, garden);
