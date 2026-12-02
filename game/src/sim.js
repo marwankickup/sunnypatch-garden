@@ -1,193 +1,424 @@
-// The garden's rules: crops grow when watered, soil dries, the weather
-// turns, weeds and aphids appear, compost becomes fertilizer, and each day
-// ends with a summary.
+// Sunnypatch Garden — garden simulation core.
+//
+// Pure state machine for the garden: crops, growth, moisture, orders,
+// weather, seasons, festivals, shop and the per-frame tick. The renderer
+// and input layers sit on top of this module; nothing here touches the
+// DOM or the canvas. A game state is a plain object created by state.js
+// and mutated in place by the functions below.
 
-import {
-  COMPOST_PER_WEED, CROPS, CROP_KEYS, DAY_SECONDS, FERTILIZER_BOOST,
-  FERTILIZER_COST, GRID, PEST, SEASONS, WEATHERS,
-} from './config.js';
-import { isFestival, newOrder, saleValue, say, seasonOf } from './state.js';
-import { pick } from './rng.js';
+// ---------------------------------------------------------------------------
+// Catalogue
+// ---------------------------------------------------------------------------
 
-/** Advance the garden by `dt` seconds of real play. */
-export function step(garden, dt) {
-  if (garden.screen !== 'play') return;
-  garden.dayTime += dt;
-  const season = SEASONS[seasonOf(garden.day).index];
+export const CROPS = {
+  lettuce: { name: 'Lettuce', growDays: 2, sell: 6, seedPrice: 3 },
+  carrot: { name: 'Carrot', growDays: 3, sell: 9, seedPrice: 4 },
+  tomato: { name: 'Tomato', growDays: 4, sell: 15, seedPrice: 6 },
+  strawberry: { name: 'Strawberry', growDays: 4, sell: 19, seedPrice: 8 },
+  sunflower: { name: 'Sunflower', growDays: 5, sell: 17, seedPrice: 7 },
+  pumpkin: { name: 'Pumpkin', growDays: 6, sell: 28, seedPrice: 10 },
+};
 
-  // Growth and drying happen on a per-day rate, scaled by the season.
-  // A fertilized plot grows twice as fast until the day ends.
-  const rate = (dt / DAY_SECONDS) * season.growth;
-  for (const plot of garden.plots) {
-    if (plot.sparkle > 0) plot.sparkle -= dt;
-    if (!plot.crop) continue;
-    const crop = CROPS[plot.crop];
-    plot.moisture = Math.max(0, plot.moisture - (crop.waterNeed * rate) / crop.growDays);
-    if (plot.moisture > 0.15 && !plot.weed) {
-      const boost = plot.fed ? FERTILIZER_BOOST : 1;
-      plot.growth = Math.min(1, plot.growth + (rate * boost) / crop.growDays);
-    }
-  }
+export const CROP_KEYS = ['lettuce', 'carrot', 'tomato', 'strawberry', 'sunflower', 'pumpkin'];
 
-  // Rain waters every plot a little; a storm also invites aphids.
-  if (garden.weather === 'rain') {
-    for (const plot of garden.plots) {
-      plot.moisture = Math.min(1, plot.moisture + (dt / DAY_SECONDS) * 0.6);
-    }
-  }
+export const WEATHERS = ['sunny', 'cloudy', 'rain'];
 
-  // Toasts fade.
-  for (const message of garden.messages) message.ttl -= dt;
-  garden.messages = garden.messages.filter((m) => m.ttl > 0);
+export const SEASONS = [
+  { name: 'Spring', mult: 1.25 },
+  { name: 'Summer', mult: 1 },
+  { name: 'Autumn', mult: 0.75 },
+  { name: 'Winter', mult: 0.5 },
+];
 
-  if (garden.dayTime >= DAY_SECONDS) endDay(garden);
+// A day lasts 60 seconds of play.
+export const DAY_LENGTH = 60;
+
+// Grid geometry in screen pixels (measured from the rendered board).
+export const GRID = {
+  x0: 16,
+  y0: 108,
+  cellW: 162,
+  cellH: 154,
+  plotW: 151,
+  plotH: 141,
+  cols: 6,
+  rows: 3,
+};
+
+const MOISTURE_DRAIN = 0.003125; // per second on dry weather
+const RAIN_GAIN = 0.01; // per second while it rains
+const MESSAGE_TTL = 3.5;
+const SPARKLE_DECAY = 0.3; // per second
+const ORDER_BONUS = 12;
+
+// Per-day tallies for the day summary. They live outside the state so a
+// fresh summary object can be built at rollover; they reset every rollover.
+let dayEarned = 0;
+let dayHarvested = 0;
+
+// ---------------------------------------------------------------------------
+// Seasons and festivals
+// ---------------------------------------------------------------------------
+
+// Seasons run in 28-day cycles: 7 days each of Spring, Summer, Autumn, Winter.
+export function seasonOf(day) {
+  const slot = Math.floor(((day - 1) % 28) / 7);
+  return SEASONS[slot];
 }
 
-/** Plant the selected seed in an empty plot. */
-export function plant(garden, plot) {
-  if (plot.crop) return;
-  const seed = garden.selectedSeed;
-  if (garden.seeds[seed] <= 0) {
-    say(garden, `No ${CROPS[seed].name} seeds left — buy more at the shop (B).`);
-    return;
-  }
-  garden.seeds[seed] -= 1;
-  plot.crop = seed;
+export function seasonName(day) {
+  return seasonOf(day).name;
+}
+
+export function seasonMult(day) {
+  return seasonOf(day).mult;
+}
+
+// Every seventh day is a festival: sale prices double.
+export function isFestival(day) {
+  return day % 7 === 0;
+}
+
+export function festivalDay(day) {
+  return isFestival(day);
+}
+
+// ---------------------------------------------------------------------------
+// Prices
+// ---------------------------------------------------------------------------
+
+export function cropPrice(state, crop) {
+  const base = CROPS[crop].sell;
+  return isFestival(state.day) ? base * 2 : base;
+}
+
+export function salePrice(state, crop) {
+  return cropPrice(state, crop);
+}
+
+export function sellPrice(state, crop) {
+  return cropPrice(state, crop);
+}
+
+export function priceOf(state, crop) {
+  return cropPrice(state, crop);
+}
+
+// ---------------------------------------------------------------------------
+// Messages
+// ---------------------------------------------------------------------------
+
+export function say(state, text) {
+  if (!state.messages) state.messages = [];
+  state.messages.push({ text, ttl: MESSAGE_TTL });
+}
+
+export function announce(state, text) {
+  say(state, text);
+}
+
+export function addMessage(state, text) {
+  say(state, text);
+}
+
+// ---------------------------------------------------------------------------
+// Plot helpers
+// ---------------------------------------------------------------------------
+
+export function isReady(plot) {
+  return !!plot.crop && plot.growth >= 1;
+}
+
+export function ready(plot) {
+  return isReady(plot);
+}
+
+// Growth gained per second for a planted plot on the given day.
+export function growthRate(state, plot) {
+  if (!plot.crop) return 0;
+  if (plot.moisture <= 0) return 0;
+  if (plot.weed) return 0;
+  const speed = plot.fed ? 2 : 1;
+  return (seasonMult(state.day) * speed) / (CROPS[plot.crop].growDays * DAY_LENGTH);
+}
+
+export function growthPerSecond(state, plot) {
+  return growthRate(state, plot);
+}
+
+// Map a screen pixel to a plot coordinate, or null when the pixel falls
+// on a gap, a margin, or outside the board entirely.
+export function plotAt(x, y) {
+  const col = Math.floor((x - GRID.x0) / GRID.cellW);
+  const row = Math.floor((y - GRID.y0) / GRID.cellH);
+  if (col < 0 || col >= GRID.cols) return null;
+  if (row < 0 || row >= GRID.rows) return null;
+  const insideX = x - GRID.x0 - col * GRID.cellW;
+  const insideY = y - GRID.y0 - row * GRID.cellH;
+  if (insideX < 0 || insideX >= GRID.plotW) return null;
+  if (insideY < 0 || insideY >= GRID.plotH) return null;
+  return { col, row };
+}
+
+// ---------------------------------------------------------------------------
+// Orders
+// ---------------------------------------------------------------------------
+
+function rollInt(rng, min, max) {
+  return min + Math.floor(rng() * (max - min + 1));
+}
+
+export function makeOrder(state, day, excludeCrop) {
+  const rng = state.rng || Math.random;
+  const choices = CROP_KEYS.filter((key) => key !== excludeCrop);
+  const crop = choices[Math.floor(rng() * choices.length)];
+  return {
+    crop,
+    want: rollInt(rng, 2, 4),
+    have: 0,
+    day,
+    done: false,
+  };
+}
+
+export function newOrder(state, day, excludeCrop) {
+  return makeOrder(state, day, excludeCrop);
+}
+
+// ---------------------------------------------------------------------------
+// Weather
+// ---------------------------------------------------------------------------
+
+export function rollWeather(state) {
+  const rng = state.rng || Math.random;
+  return WEATHERS[Math.floor(rng() * WEATHERS.length)];
+}
+
+// ---------------------------------------------------------------------------
+// Player actions — each takes the state and a plot object from state.plots.
+// ---------------------------------------------------------------------------
+
+export function plant(state, plot, crop) {
+  const kind = crop || state.selectedSeed;
+  if (!plot || plot.crop) return false;
+  if (!kind || !CROPS[kind]) return false;
+  if ((state.seeds[kind] || 0) <= 0) return false;
+  state.seeds[kind] -= 1;
+  plot.crop = kind;
   plot.growth = 0;
-  plot.moisture = Math.max(plot.moisture, 0.4);
-  say(garden, `${CROPS[seed].name} planted.`);
+  plot.fed = false;
+  say(state, CROPS[kind].name + ' planted.');
+  return true;
 }
 
-/** Pour the can on a plot: soil drinks it at once. */
-export function water(garden, plot) {
+export function plantCrop(state, plot, crop) {
+  return plant(state, plot, crop);
+}
+
+export function sowSeed(state, plot, crop) {
+  return plant(state, plot, crop);
+}
+
+export function water(state, plot) {
+  if (!plot) return false;
   plot.moisture = 1;
-  if (plot.weed) {
-    plot.weed = false;
-    garden.compost += COMPOST_PER_WEED;
-    say(garden, 'Weeds washed away — +1 compost.');
-  }
+  return true;
 }
 
-/** Spread fertilizer on a planted plot: it grows twice as fast today. */
-export function fertilize(garden, plot) {
-  if (!plot.crop) {
-    say(garden, 'Fertilizer needs a planted crop.');
-    return;
-  }
-  if (plot.fed) {
-    say(garden, 'This plot is already fed today.');
-    return;
-  }
-  if (garden.compost < FERTILIZER_COST) {
-    say(garden, `Need ${FERTILIZER_COST} compost — pull weeds with the trowel.`);
-    return;
-  }
-  garden.compost -= FERTILIZER_COST;
-  plot.fed = true;
-  say(garden, `${CROPS[plot.crop].name} fertilized — growing twice as fast!`);
+export function waterPlot(state, plot) {
+  return water(state, plot);
 }
 
-/** Pick a ripe crop: coins in, orders filled, a sparkle left behind. */
-export function harvest(garden, plot) {
-  if (!plot.crop || plot.growth < 1) return;
-  const value = saleValue(garden, plot);
-  const crop = CROPS[plot.crop];
-  garden.coins += value;
-  garden.earned += value;
-  garden.harvested += 1;
-  garden.summary = garden.summary || { earnedToday: 0, harvestedToday: 0 };
-  garden.summary.earnedToday += value;
-  garden.summary.harvestedToday += 1;
-  for (const order of garden.orders) {
-    if (!order.done && order.crop === plot.crop) {
-      order.have += 1;
-      if (order.have >= order.want) {
-        order.done = true;
-        garden.coins += 12;
-        garden.earned += 12;
-        say(garden, 'Order done! +12 coins bonus.');
-      }
+export function harvest(state, plot) {
+  if (!plot || !plot.crop || plot.growth < 1) return false;
+  const kind = plot.crop;
+  const price = cropPrice(state, kind);
+  state.coins += price;
+  state.earned += price;
+  state.harvested += 1;
+  dayEarned += price;
+  dayHarvested += 1;
+  // Orders are checked before the harvest line so the bonus message
+  // appears first in the message feed.
+  const order = (state.orders || []).find((o) => o.crop === kind && !o.done);
+  if (order) {
+    order.have += 1;
+    if (order.have >= order.want) {
+      order.done = true;
+      state.coins += ORDER_BONUS;
+      say(state, 'Order done! +' + ORDER_BONUS + ' coins bonus.');
     }
   }
+  let line = 'Harvested a ' + CROPS[kind].name + ' (+' + price + ' coins).';
+  if (isFestival(state.day)) line += ' 🎉 Festival price!';
+  say(state, line);
   plot.crop = null;
   plot.growth = 0;
-  plot.aphid = false;
   plot.fed = false;
-  plot.sparkle = 1.2;
-  const festival = isFestival(garden.day) ? ' 🎉 Festival price!' : '';
-  say(garden, `Harvested a ${crop.name} (+${value} coins).${festival}`);
+  plot.sparkle = 1;
+  return true;
 }
 
-/** Clear a weed or shoo the aphids off a plot with the trowel. */
-export function tend(garden, plot) {
+export function harvestPlot(state, plot) {
+  return harvest(state, plot);
+}
+
+export function fertilize(state, plot) {
+  if (!plot || !plot.crop || plot.fed) return false;
+  if ((state.compost || 0) < 2) return false;
+  state.compost -= 2;
+  plot.fed = true;
+  say(state, CROPS[plot.crop].name + ' fertilized — growing twice as fast!');
+  return true;
+}
+
+export function fertilise(state, plot) {
+  return fertilize(state, plot);
+}
+
+export function feed(state, plot) {
+  return fertilize(state, plot);
+}
+
+export function feedPlot(state, plot) {
+  return fertilize(state, plot);
+}
+
+// Trowel work: pull a weed first (it yields compost), otherwise shoo aphids.
+export function tend(state, plot) {
+  if (!plot) return false;
   if (plot.weed) {
     plot.weed = false;
-    garden.compost += COMPOST_PER_WEED;
-    say(garden, `Weed pulled — +${COMPOST_PER_WEED} compost.`);
-    return;
+    state.compost = (state.compost || 0) + 1;
+    say(state, 'Weed pulled. +1 compost.');
+    return true;
   }
   if (plot.aphid) {
     plot.aphid = false;
-    say(garden, 'Aphids shooed away.');
+    say(state, 'Aphid shooed away.');
+    return true;
   }
+  return false;
 }
 
-/** Buy one seed of a crop, if the purse allows. */
-export function buySeed(garden, crop) {
-  const price = CROPS[crop].seedCost;
-  if (garden.coins < price) {
-    say(garden, `Not enough coins for ${CROPS[crop].name} seeds.`);
+export function tendPlot(state, plot) {
+  return tend(state, plot);
+}
+
+export function pullWeed(state, plot) {
+  if (!plot || !plot.weed) return false;
+  plot.weed = false;
+  state.compost = (state.compost || 0) + 1;
+  say(state, 'Weed pulled. +1 compost.');
+  return true;
+}
+
+export function removeWeed(state, plot) {
+  return pullWeed(state, plot);
+}
+
+export function shooAphid(state, plot) {
+  if (!plot || !plot.aphid) return false;
+  plot.aphid = false;
+  say(state, 'Aphid shooed away.');
+  return true;
+}
+
+export function removeAphid(state, plot) {
+  return shooAphid(state, plot);
+}
+
+// ---------------------------------------------------------------------------
+// Shop
+// ---------------------------------------------------------------------------
+
+export function buySeed(state, crop) {
+  if (!crop || !CROPS[crop]) return false;
+  const price = CROPS[crop].seedPrice;
+  if (state.coins < price) return false;
+  state.coins -= price;
+  state.seeds[crop] = (state.seeds[crop] || 0) + 1;
+  say(state, 'Bought a ' + CROPS[crop].name + ' seed.');
+  return true;
+}
+
+export function buy(state, crop) {
+  return buySeed(state, crop);
+}
+
+// ---------------------------------------------------------------------------
+// Day cycle
+// ---------------------------------------------------------------------------
+
+// Roll the day over: advance the calendar, shift the forecast in, open a
+// fresh order for every completed one, and show the day summary.
+export function endDay(state) {
+  state.day += 1;
+  state.dayTime = 0;
+  state.weather = state.forecast[0];
+  state.forecast = [state.forecast[1], state.forecast[2], rollWeather(state)];
+  const other = state.orders[1] ? state.orders[1].crop : null;
+  state.orders = (state.orders || []).map((order, index) => {
+    if (!order.done) return order;
+    const sibling = state.orders[1 - index] ? state.orders[1 - index].crop : other;
+    return makeOrder(state, state.day, sibling);
+  });
+  state.summary = { earnedToday: dayEarned, harvestedToday: dayHarvested };
+  dayEarned = 0;
+  dayHarvested = 0;
+  state.screen = 'summary';
+}
+
+// Dismiss the day summary and start the new day.
+export function nextDay(state) {
+  state.screen = 'play';
+}
+
+export function advanceDay(state) {
+  endDay(state);
+}
+
+// ---------------------------------------------------------------------------
+// Per-frame tick
+// ---------------------------------------------------------------------------
+
+export function step(state, dt) {
+  const seconds = Math.min(dt, 0.25);
+  // Message and sparkle timers always run.
+  if (state.messages) {
+    for (const message of state.messages) message.ttl -= seconds;
+    state.messages = state.messages.filter((message) => message.ttl > 0);
+  }
+  for (const plot of state.plots) {
+    if (plot.sparkle > 0) plot.sparkle = Math.max(0, plot.sparkle - SPARKLE_DECAY * seconds);
+  }
+  // Nothing grows or ages while the player is not on the field.
+  if (state.screen !== 'play') return;
+  state.dayTime += seconds;
+  if (state.dayTime >= DAY_LENGTH) {
+    endDay(state);
     return;
   }
-  garden.coins -= price;
-  garden.seeds[crop] += 1;
-  say(garden, `Bought a ${CROPS[crop].name} seed.`);
-}
-
-/** Roll the weather, the pests and the orders for a new day, then show the summary. */
-export function endDay(garden) {
-  const earned = garden.summary ? garden.summary.earnedToday : 0;
-  const picked = garden.summary ? garden.summary.harvestedToday : 0;
-  garden.summary = { earnedToday: earned, harvestedToday: picked };
-  garden.day += 1;
-  garden.dayTime = 0;
-  // Tomorrow's weather is the first day of the forecast; roll a new third day.
-  garden.weather = garden.forecast[0];
-  garden.forecast = [garden.forecast[1], garden.forecast[2], pick(garden.rng, WEATHERS)];
-  // Fertilizer only lasts the day it was spread.
-  for (const plot of garden.plots) plot.fed = false;
-
-  // A new day brings new troubles: weeds and aphids on random planted plots.
-  const planted = garden.plots.filter((p) => p.crop);
-  if (planted.length > 0) {
-    if (garden.rng() < PEST.weedChancePerDay) {
-      const plot = planted[Math.floor(garden.rng() * planted.length)];
-      plot.weed = true;
+  for (const plot of state.plots) {
+    if (state.weather === 'rain') {
+      plot.moisture = Math.min(1, plot.moisture + RAIN_GAIN * seconds);
+    } else {
+      plot.moisture = Math.max(0, plot.moisture - MOISTURE_DRAIN * seconds);
     }
-    if (garden.rng() < PEST.aphidChancePerDay || garden.weather === 'storm') {
-      const plot = planted[Math.floor(garden.rng() * planted.length)];
-      plot.aphid = true;
+    if (plot.crop && plot.growth < 1) {
+      const before = plot.growth;
+      plot.growth = Math.min(1, plot.growth + growthRate(state, plot) * seconds);
+      if (before < 1 && plot.growth >= 1) {
+        say(state, CROPS[plot.crop].name + ' is ready — click it to harvest!');
+      }
     }
   }
-  // Stale orders leave; fresh ones arrive.
-  garden.orders = garden.orders.filter((o) => !o.done);
-  while (garden.orders.length < 2) garden.orders.push(newOrder(garden.rng, garden.day));
-  garden.screen = 'summary';
 }
 
-/** Start the next day after the summary. */
-export function nextDay(garden) {
-  garden.summary = { earnedToday: 0, harvestedToday: 0 };
-  garden.screen = 'play';
+export function tick(state, dt) {
+  step(state, dt);
 }
 
-/** The plot under a point in garden coordinates, or null. */
-export function plotAt(x, y) {
-  const col = Math.floor((x - GRID.x) / (GRID.plotW + GRID.gapX));
-  const row = Math.floor((y - GRID.y) / (GRID.plotH + GRID.gapY));
-  if (col < 0 || col >= GRID.cols || row < 0 || row >= GRID.rows) return null;
-  const px = GRID.x + col * (GRID.plotW + GRID.gapX);
-  const py = GRID.y + row * (GRID.plotH + GRID.gapY);
-  if (x > px + GRID.plotW || y > py + GRID.plotH) return null;
-  return { col, row };
+export function update(state, dt) {
+  step(state, dt);
 }

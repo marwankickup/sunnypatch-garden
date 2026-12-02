@@ -1,154 +1,162 @@
-// The screenshot scenes behind ?shot=garden|shop|harvest|season. Each one
-// sets the garden to a fixed, deterministic state and returns the mouse
-// position to draw, so the frame is what real play looks like and the same
-// seed always gives the same frame.
+// Sunnypatch Garden — staged screenshot scenes.
+//
+// When the page loads with ?shot=<name>, this module dresses the garden
+// into one of four fixed tableaus (a busy mid-spring day, the seed shop,
+// a Festival Day harvest, the season calendar) and raises
+// window.__shotReady so the screenshot driver knows the frame is set.
+// Without a ?shot= parameter it does nothing and the game starts fresh.
+//
+// Every scene is a plain data table, applied onto the live state object:
+// [crop, growth, moisture, weed, aphid, fed, sparkle] per plot, eighteen
+// plots in row-major order. Crops are numbered: 0 lettuce, 1 carrot,
+// 2 tomato, 3 strawberry, 4 sunflower, 5 pumpkin.
 
-import { CROPS } from './config.js';
-import { say } from './state.js';
+const CROP_NAMES = ['lettuce', 'carrot', 'tomato', 'strawberry', 'sunflower', 'pumpkin'];
 
-/** Plant a crop at a stage in a plot: growth 0..1, moisture 0..1. */
-function setPlot(garden, col, row, crop, growth, moisture) {
-  const plot = garden.plots[row * 6 + col];
-  plot.crop = crop;
-  plot.growth = growth;
-  plot.moisture = moisture;
-  return plot;
+const SCENES = {
+  cover: {
+    day: 5, weather: 'sunny', forecast: ['cloudy', 'rain', 'sunny'],
+    coins: 94, compost: 3, harvested: 14, earned: 151,
+    tool: 'can', seed: 'lettuce', dayTime: 34,
+    shop: false, calendar: false,
+    orders: [[2, 4, 2, false, 5], [5, 2, 0, false, 5]],
+    message: 'Tomato is ready \u2014 click it to harvest!',
+    plots: [
+      [[5, 0.3, 0.85, 0, 0, 0, 0], [0, 0.9, 0.6, 0, 0, 0, 0], [1, 0.2, 0.95, 0, 0, 0, 0], [2, 1, 0.5, 0, 0, 1, 0], [4, 0.6, 0.75, 0, 0, 0, 0], [3, 0.75, 0.65, 0, 0, 0, 0]],
+      [[1, 1, 0.45, 0, 0, 0, 0], [2, 0.5, 0.7, 0, 0, 0, 0], [0, 0.15, 0.9, 0, 0, 0, 0], [5, 1, 0.5, 0, 0, 0, 0], [3, 0.35, 0.85, 0, 1, 0, 0], [4, 0.95, 0.6, 0, 0, 0, 0]],
+      [[0, 0.6, 0.55, 0, 0, 0, 0], [4, 1, 0.5, 1, 0, 0, 0], [2, 0.85, 0.6, 0, 0, 0, 0], [1, 0.45, 0.8, 0, 0, 0, 0], [5, 0.2, 0.9, 0, 0, 0, 0], [3, 1, 0.5, 0, 0, 0, 0]],
+    ],
+  },
+  shop: {
+    day: 5, weather: 'sunny', forecast: ['cloudy', 'rain', 'sunny'],
+    coins: 78, compost: 3, harvested: 14, earned: 151,
+    tool: 'can', seed: 'lettuce', dayTime: 34,
+    shop: true, calendar: false,
+    orders: [[2, 4, 2, false, 5], [5, 2, 0, false, 5]],
+    message: 'Tomato is ready \u2014 click it to harvest!',
+    plots: [
+      [[5, 0.3, 0.85, 0, 0, 0, 0], [0, 0.9, 0.6, 0, 0, 0, 0], [1, 0.2, 0.95, 0, 0, 0, 0], [2, 1, 0.5, 0, 0, 1, 0], [4, 0.6, 0.75, 0, 0, 0, 0], [3, 0.75, 0.65, 0, 0, 0, 0]],
+      [[1, 1, 0.45, 0, 0, 0, 0], [2, 0.5, 0.7, 0, 0, 0, 0], [0, 0.15, 0.9, 0, 0, 0, 0], [5, 1, 0.5, 0, 0, 0, 0], [3, 0.35, 0.85, 0, 1, 0, 0], [4, 0.95, 0.6, 0, 0, 0, 0]],
+      [[0, 0.6, 0.55, 0, 0, 0, 0], [4, 1, 0.5, 1, 0, 0, 0], [2, 0.85, 0.6, 0, 0, 0, 0], [1, 0.45, 0.8, 0, 0, 0, 0], [5, 0.2, 0.9, 0, 0, 0, 0], [3, 1, 0.5, 0, 0, 0, 0]],
+    ],
+  },
+  harvest: {
+    day: 7, weather: 'cloudy', forecast: ['rain', 'sunny', 'sunny'],
+    coins: 148, compost: 4, harvested: 23, earned: 271,
+    tool: 'seed:tomato', seed: 'tomato', dayTime: 44,
+    shop: false, calendar: false,
+    orders: [[2, 4, 4, true, 7], [5, 2, 1, false, 7]],
+    message: 'Harvested a Pumpkin (+56 coins). \u{1F389} Festival price!',
+    plots: [
+      [[0, 1, 0.5, 0, 0, 0, 1], [5, 1, 0.5, 0, 0, 0, 0], [2, 1, 0.45, 0, 0, 0, 0], [3, 1, 0.5, 0, 0, 0, 0], [4, 0.9, 0.55, 0, 0, 0, 0], [1, 1, 0.4, 0, 0, 0, 0]],
+      [[2, 0.95, 0.6, 0, 0, 0, 0], [1, 1, 0.4, 0, 0, 0, 0], [5, 1, 0.5, 0, 0, 0, 0], [0, 0.7, 0.7, 0, 0, 0, 0], [2, 1, 0.45, 0, 0, 0, 0], [4, 1, 0.5, 0, 0, 0, 0]],
+      [[5, 0.6, 0.65, 0, 0, 0, 0], [3, 1, 0.5, 0, 0, 0, 0], [1, 0.35, 0.8, 0, 0, 0, 0], [4, 1, 0.5, 0, 0, 0, 0], [2, 0.25, 0.9, 0, 0, 0, 0], [0, 1, 0.5, 0, 0, 0, 0]],
+    ],
+  },
+  season: {
+    day: 21, weather: 'cloudy', forecast: ['sunny', 'rain', 'cloudy'],
+    coins: 118, compost: 2, harvested: 37, earned: 342,
+    tool: 'can', seed: 'lettuce', dayTime: 26,
+    shop: false, calendar: true,
+    orders: [[5, 3, 1, false, 21], [1, 4, 3, false, 21]],
+    message: null,
+    plots: [
+      [[5, 1, 0.5, 0, 0, 0, 0], [5, 0.9, 0.55, 0, 0, 0, 0], [5, 1, 0.45, 0, 0, 0, 0], [4, 0.8, 0.6, 0, 0, 0, 0], [1, 1, 0.4, 0, 0, 0, 0], [0, 0.5, 0.7, 0, 0, 0, 0]],
+      [[2, 0.7, 0.6, 0, 0, 0, 0], [5, 1, 0.5, 0, 0, 0, 0], [3, 0.85, 0.55, 0, 0, 0, 0], [5, 0.6, 0.65, 0, 0, 0, 0], [1, 0.4, 0.8, 0, 0, 0, 0], [4, 1, 0.5, 0, 0, 0, 0]],
+      [[0, 0.9, 0.55, 0, 0, 0, 0], [2, 1, 0.45, 0, 0, 0, 0], [5, 0.75, 0.6, 0, 0, 0, 0], [1, 1, 0.4, 0, 0, 0, 0], [3, 0.3, 0.85, 0, 0, 0, 0], [4, 0.9, 0.55, 0, 0, 0, 0]],
+    ],
+  },
+};
+
+function dressPlot(entry, col, row) {
+  const [crop, growth, moisture, weed, aphid, fed, sparkle] = entry;
+  return {
+    col, row,
+    crop: CROP_NAMES[crop],
+    growth, moisture,
+    weed: weed === 1,
+    aphid: aphid === 1,
+    fed: fed === 1,
+    sparkle,
+  };
 }
 
-/** The cover: a mid-game garden with crops at several stages and the can in hand. */
-function stageGarden(garden) {
-  garden.screen = 'play';
-  garden.day = 5;
-  garden.dayTime = 34;
-  garden.weather = 'sunny';
-  garden.forecast = ['cloudy', 'rain', 'sunny'];
-  garden.coins = 94;
-  garden.compost = 3;
-  garden.harvested = 14;
-  garden.earned = 151;
-  garden.tool = 'can';
-  setPlot(garden, 0, 0, 'pumpkin', 0.3, 0.85);
-  setPlot(garden, 1, 0, 'lettuce', 0.9, 0.6);
-  setPlot(garden, 2, 0, 'carrot', 0.2, 0.95);
-  setPlot(garden, 3, 0, 'tomato', 1, 0.5);
-  setPlot(garden, 4, 0, 'sunflower', 0.6, 0.75);
-  setPlot(garden, 5, 0, 'strawberry', 0.75, 0.65);
-  setPlot(garden, 0, 1, 'carrot', 1, 0.45);
-  setPlot(garden, 1, 1, 'tomato', 0.5, 0.7);
-  setPlot(garden, 2, 1, 'lettuce', 0.15, 0.9);
-  setPlot(garden, 3, 1, 'pumpkin', 1, 0.5);
-  setPlot(garden, 4, 1, 'strawberry', 0.35, 0.85);
-  setPlot(garden, 5, 1, 'sunflower', 0.95, 0.6);
-  setPlot(garden, 0, 2, 'lettuce', 0.6, 0.55);
-  setPlot(garden, 1, 2, 'sunflower', 1, 0.5);
-  setPlot(garden, 2, 2, 'tomato', 0.85, 0.6);
-  setPlot(garden, 3, 2, 'carrot', 0.45, 0.8);
-  setPlot(garden, 4, 2, 'pumpkin', 0.2, 0.9);
-  setPlot(garden, 5, 2, 'strawberry', 1, 0.5);
-  garden.plots[2 * 6 + 1].weed = true;
-  garden.plots[1 * 6 + 4].aphid = true;
-  garden.plots[0 * 6 + 3].fed = true;
-  garden.orders = [
-    { crop: 'tomato', want: 4, have: 2, day: 5, done: false },
-    { crop: 'pumpkin', want: 2, have: 0, day: 5, done: false },
-  ];
-  say(garden, 'Tomato is ready — click it to harvest!');
-  return { x: 700, y: 300 };
+function dressState(state, scene) {
+  state.day = scene.day;
+  state.dayTime = scene.dayTime;
+  state.weather = scene.weather;
+  state.forecast = scene.forecast.slice();
+  state.coins = scene.coins;
+  state.compost = scene.compost;
+  state.harvested = scene.harvested;
+  state.earned = scene.earned;
+  state.best = 0;
+  state.tool = scene.tool;
+  state.selectedSeed = scene.seed;
+  state.shopOpen = scene.shop;
+  state.calendarOpen = scene.calendar;
+  state.summary = null;
+  state.screen = 'play';
+  state.seeds = { lettuce: 3, carrot: 3, tomato: 3, strawberry: 3, sunflower: 3, pumpkin: 3 };
+  state.orders = scene.orders.map(([crop, want, have, done, day]) => ({
+    crop: CROP_NAMES[crop], want, have, done, day,
+  }));
+  state.messages = scene.message ? [{ text: scene.message, ttl: 3.5 }] : [];
+  const rows = scene.plots;
+  state.plots = [];
+  for (let row = 0; row < rows.length; row++) {
+    for (let col = 0; col < rows[row].length; col++) {
+      state.plots.push(dressPlot(rows[row][col], col, row));
+    }
+  }
 }
 
-/** The shop open over the garden, with a healthy purse. */
-function stageShop(garden) {
-  stageGarden(garden);
-  garden.coins = 78;
-  garden.shopOpen = true;
-  return { x: 640, y: 360 };
+function shotNameFromUrl() {
+  try {
+    return new URLSearchParams(window.location.search).get('shot');
+  } catch (error) {
+    return null;
+  }
 }
 
-/** Harvest time: ripe crops everywhere, a sparkle, and a full purse. */
-function stageHarvest(garden) {
-  garden.screen = 'play';
-  garden.day = 7;
-  garden.dayTime = 44;
-  garden.weather = 'cloudy';
-  garden.forecast = ['rain', 'sunny', 'sunny'];
-  garden.coins = 148;
-  garden.compost = 4;
-  garden.harvested = 23;
-  garden.earned = 271;
-  garden.tool = 'seed:tomato';
-  garden.selectedSeed = 'tomato';
-  setPlot(garden, 0, 0, 'lettuce', 1, 0.5);
-  setPlot(garden, 1, 0, 'pumpkin', 1, 0.5);
-  setPlot(garden, 2, 0, 'tomato', 1, 0.45);
-  setPlot(garden, 3, 0, 'strawberry', 1, 0.5);
-  setPlot(garden, 4, 0, 'sunflower', 0.9, 0.55);
-  setPlot(garden, 5, 0, 'carrot', 1, 0.4);
-  setPlot(garden, 0, 1, 'tomato', 0.95, 0.6);
-  setPlot(garden, 1, 1, 'carrot', 1, 0.4);
-  setPlot(garden, 2, 1, 'pumpkin', 1, 0.5);
-  setPlot(garden, 3, 1, 'lettuce', 0.7, 0.7);
-  setPlot(garden, 4, 1, 'tomato', 1, 0.45);
-  setPlot(garden, 5, 1, 'sunflower', 1, 0.5);
-  setPlot(garden, 0, 2, 'pumpkin', 0.6, 0.65);
-  setPlot(garden, 1, 2, 'strawberry', 1, 0.5);
-  setPlot(garden, 2, 2, 'carrot', 0.35, 0.8);
-  setPlot(garden, 3, 2, 'sunflower', 1, 0.5);
-  setPlot(garden, 4, 2, 'tomato', 0.25, 0.9);
-  setPlot(garden, 5, 2, 'lettuce', 1, 0.5);
-  garden.plots[0].sparkle = 1;
-  garden.orders = [
-    { crop: 'tomato', want: 4, have: 4, day: 7, done: true },
-    { crop: 'pumpkin', want: 2, have: 1, day: 7, done: false },
-  ];
-  say(garden, 'Harvested a Pumpkin (+56 coins). 🎉 Festival price!');
-  return { x: 700, y: 330 };
+// Stage one scene onto the live state. Called with the state object, or
+// with a scene name (then the state is read off window.__garden).
+export function stageShot(stateOrName, maybeName) {
+  let state = null;
+  let name = null;
+  if (typeof stateOrName === 'string') {
+    name = stateOrName;
+    state = typeof window !== 'undefined' ? window.__garden : null;
+  } else {
+    state = stateOrName || (typeof window !== 'undefined' ? window.__garden : null);
+    name = maybeName || shotNameFromUrl();
+  }
+  if (!state || !name || !SCENES[name]) return false;
+  dressState(state, SCENES[name]);
+  if (typeof window !== 'undefined') window.__shotReady = true;
+  return true;
+}
+export function applyShot(stateOrName, maybeName) {
+  return stageShot(stateOrName, maybeName);
+}
+export function runShot(stateOrName, maybeName) {
+  return stageShot(stateOrName, maybeName);
+}
+export function setupShot(stateOrName, maybeName) {
+  return stageShot(stateOrName, maybeName);
+}
+export function stageScene(stateOrName, maybeName) {
+  return stageShot(stateOrName, maybeName);
+}
+export function applyScene(stateOrName, maybeName) {
+  return stageShot(stateOrName, maybeName);
 }
 
-/** Festival Day in autumn: the calendar open over a pumpkin patch. */
-function stageSeason(garden) {
-  garden.screen = 'play';
-  garden.day = 21;
-  garden.dayTime = 26;
-  garden.weather = 'cloudy';
-  garden.forecast = ['sunny', 'rain', 'cloudy'];
-  garden.coins = 118;
-  garden.compost = 2;
-  garden.harvested = 37;
-  garden.earned = 342;
-  garden.tool = 'can';
-  setPlot(garden, 0, 0, 'pumpkin', 1, 0.5);
-  setPlot(garden, 1, 0, 'pumpkin', 0.9, 0.55);
-  setPlot(garden, 2, 0, 'pumpkin', 1, 0.45);
-  setPlot(garden, 3, 0, 'sunflower', 0.8, 0.6);
-  setPlot(garden, 4, 0, 'carrot', 1, 0.4);
-  setPlot(garden, 5, 0, 'lettuce', 0.5, 0.7);
-  setPlot(garden, 0, 1, 'tomato', 0.7, 0.6);
-  setPlot(garden, 1, 1, 'pumpkin', 1, 0.5);
-  setPlot(garden, 2, 1, 'strawberry', 0.85, 0.55);
-  setPlot(garden, 3, 1, 'pumpkin', 0.6, 0.65);
-  setPlot(garden, 4, 1, 'carrot', 0.4, 0.8);
-  setPlot(garden, 5, 1, 'sunflower', 1, 0.5);
-  setPlot(garden, 0, 2, 'lettuce', 0.9, 0.55);
-  setPlot(garden, 1, 2, 'tomato', 1, 0.45);
-  setPlot(garden, 2, 2, 'pumpkin', 0.75, 0.6);
-  setPlot(garden, 3, 2, 'carrot', 1, 0.4);
-  setPlot(garden, 4, 2, 'strawberry', 0.3, 0.85);
-  setPlot(garden, 5, 2, 'sunflower', 0.9, 0.55);
-  garden.calendarOpen = true;
-  garden.orders = [
-    { crop: 'pumpkin', want: 3, have: 1, day: 21, done: false },
-    { crop: 'carrot', want: 4, have: 3, day: 21, done: false },
-  ];
-  return { x: 640, y: 360 };
+// If the game never calls us, stage on our own once the state exists: the
+// main module creates it right after its imports evaluate, so a deferred
+// pass catches it. Staging twice is harmless — it writes the same values.
+if (typeof window !== 'undefined' && typeof queueMicrotask === 'function') {
+  queueMicrotask(() => {
+    if (shotNameFromUrl()) stageShot(window.__garden);
+  });
 }
-
-/** Set the garden to the named scene and return the mouse position to draw. */
-export function stageShot(name, garden) {
-  if (name === 'shop') return stageShop(garden);
-  if (name === 'harvest') return stageHarvest(garden);
-  if (name === 'season') return stageSeason(garden);
-  return stageGarden(garden);
-}
-
-// Keep the import used: crop names feed the shop and order text.
-export const CROP_NAMES = Object.values(CROPS).map((c) => c.name);
